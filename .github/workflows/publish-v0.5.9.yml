@@ -1,0 +1,36 @@
+name: Publish BioAtlasED v0.5.9
+on:
+  push:
+    branches: [release/v0.5.9]
+    paths: [.github/workflows/publish-v0.5.9.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Mefits/BioAtlasED
+    steps:
+      - name: Fetch and verify Windows build
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/Mefits/BioAtlasED/${GITHUB_SHA}/release/build-v0.5.9.py" -o build.py
+          gh release download v0.5.8 -p BioAtlasED-v0.5.8-Windows-x64.zip
+          python3 build.py BioAtlasED-v0.5.8-Windows-x64.zip BioAtlasED-v0.5.9-Windows-x64.zip
+          unzip -p BioAtlasED-v0.5.9-Windows-x64.zip BioAtlasED/app/bioatlas/travel.py | sha256sum | grep -Fx '936f7a503a4cdc7486acf51f0a8a828bf353a1bf12afce2f4454cdb08748a334  -'
+          sha256sum BioAtlasED-v0.5.9-Windows-x64.zip > SHA256SUMS.txt
+      - name: Publish once verified
+        run: |
+          set -euo pipefail
+          cat > RELEASE.md <<'EOF'
+          **EN.** Fixed Caspian neutron routing: the ×6 setting now reaches Spansh without changing the ship’s unboosted jump range.
+          
+          **RU.** Исправлены нейтронные маршруты Caspian: BioAtlas передаёт ×6 в Spansh, не меняя обычную дальность прыжка.
+          
+          Windows x64: extract the ZIP to a new folder and run `BioAtlasED.exe`. / Распакуйте ZIP в новую папку и запустите `BioAtlasED.exe`.
+          EOF
+          gh release create v0.5.9 BioAtlasED-v0.5.9-Windows-x64.zip SHA256SUMS.txt --draft --target "$GITHUB_SHA" --title "BioAtlasED v0.5.9" --notes-file RELEASE.md
+          gh release download v0.5.9 -p BioAtlasED-v0.5.9-Windows-x64.zip -D verify
+          (cd verify && sha256sum -c ../SHA256SUMS.txt)
+          gh release edit v0.5.9 --draft=false --latest
