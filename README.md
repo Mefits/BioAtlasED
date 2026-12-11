@@ -4,7 +4,7 @@ Find promising exobiology systems in **Elite Dangerous**, build an expedition ro
 
 **[Download for Windows x64](https://github.com/Mefits/BioAtlasED/releases/latest)** · [Русский](#русский)
 
-[v0.5.9](https://github.com/Mefits/BioAtlasED/releases/tag/v0.5.9) fixes ×6 neutron routing for the Caspian Explorer.
+[v0.5.10](https://github.com/Mefits/BioAtlasED/releases/tag/v0.5.10) shows every neutron-route jump in the table and HUD, including Caspian ×6 routes. Recalculate saved routes to see all jumps.
 
 ## Quick start
 
@@ -32,7 +32,7 @@ BioAtlasED помогает найти районы для экзобиолог�
 
 **[Скачать для Windows x64](https://github.com/Mefits/BioAtlasED/releases/latest)** · [Скриншоты](#screenshots)
 
-В [v0.5.9](https://github.com/Mefits/BioAtlasED/releases/tag/v0.5.9) исправлены нейтронные маршруты ×6 для Caspian Explorer.
+В [v0.5.10](https://github.com/Mefits/BioAtlasED/releases/tag/v0.5.10) таблица и HUD показывают каждый прыжок нейтронного маршрута, в том числе для Caspian с ×6. Сохранённые маршруты нужно пересчитать.
 
 1. Скачай ZIP, распакуй и запусти `BioAtlasED.exe`. Устанавливать Python не нужно.
 2. На **Карте** нажми **Загрузить данные**, выбери район и нажми **Найти системы**.
