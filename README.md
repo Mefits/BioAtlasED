@@ -4,6 +4,8 @@ Find promising exobiology systems in **Elite Dangerous**, build an expedition ro
 
 **[Download for Windows x64](https://github.com/Mefits/BioAtlasED/releases/latest)** · [Русский](#русский)
 
+[v0.5.9](https://github.com/Mefits/BioAtlasED/releases/tag/v0.5.9) fixes ×6 neutron routing for the Caspian Explorer.
+
 ## Quick start
 
 1. Download the Windows ZIP, extract it, and run `BioAtlasED.exe`. No Python installation needed.
@@ -29,6 +31,8 @@ To track arrivals automatically, point BioAtlasED to your Elite Dangerous journa
 BioAtlasED помогает найти районы для экзобиологии в **Elite Dangerous**, проложить маршрут и не потерять следующую остановку в полёте.
 
 **[Скачать для Windows x64](https://github.com/Mefits/BioAtlasED/releases/latest)** · [Скриншоты](#screenshots)
+
+В [v0.5.9](https://github.com/Mefits/BioAtlasED/releases/tag/v0.5.9) исправлены нейтронные маршруты ×6 для Caspian Explorer.
 
 1. Скачай ZIP, распакуй и запусти `BioAtlasED.exe`. Устанавливать Python не нужно.
 2. На **Карте** нажми **Загрузить данные**, выбери район и нажми **Найти системы**.
