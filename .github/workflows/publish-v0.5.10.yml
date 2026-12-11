@@ -1,0 +1,41 @@
+name: Publish BioAtlasED v0.5.10
+on:
+  push:
+    branches: [release/v0.5.10]
+    paths: [.github/workflows/publish-v0.5.10.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Mefits/BioAtlasED
+    steps:
+      - name: Fetch and verify Windows build
+        run: |
+          set -euo pipefail
+          for file in build-v0.5.10.py bioatlas-v0.5.10.patch; do
+            curl -fsSL "https://raw.githubusercontent.com/Mefits/BioAtlasED/${GITHUB_SHA}/release/$file" -o "$file"
+          done
+          gh release download v0.5.9 -p BioAtlasED-v0.5.9-Windows-x64.zip
+          python3 build-v0.5.10.py BioAtlasED-v0.5.9-Windows-x64.zip BioAtlasED-v0.5.10-Windows-x64.zip
+          unzip -p BioAtlasED-v0.5.10-Windows-x64.zip BioAtlasED/app/bioatlas/__init__.py | sha256sum | grep -Fx 'e3aad66211ca9454775d2e9fb46fac6e12c42e071a1a1136ac162d7e9a4245a5  -'
+          unzip -p BioAtlasED-v0.5.10-Windows-x64.zip BioAtlasED/app/bioatlas/travel.py | sha256sum | grep -Fx 'dbbbf47515edc4e44736918b8e7bdc39704582ea971a614b44dfc138f6bbd34b  -'
+          unzip -p BioAtlasED-v0.5.10-Windows-x64.zip BioAtlasED/app/full_controller.py | sha256sum | grep -Fx 'c3147f7d9817dd34b608428b4ebe47b77b68978534e9a91742fc6d5a73eab12e  -'
+          unzip -p BioAtlasED-v0.5.10-Windows-x64.zip BioAtlasED/app/qml/Preparation.qml | sha256sum | grep -Fx '55d545116864f897d967336bcb73710b5216c740461c28a5850d0aa721cb135c  -'
+          sha256sum BioAtlasED-v0.5.10-Windows-x64.zip > SHA256SUMS.txt
+      - name: Publish once verified
+        run: |
+          set -euo pipefail
+          cat > RELEASE.md <<'EOF'
+          **EN.** Neutron routes now show individual jumps in the table, HUD and CSV. Switch to grouped legs for a compact view. Removed the unsupported efficiency field. Recalculate saved neutron routes to get the full jump list.
+          
+          **RU.** В таблице, HUD и CSV теперь виден каждый прыжок нейтронного маршрута. Для компактного вида можно свернуть прыжки в участки. Нерабочее поле «Эффективность» убрано. Старый нейтронный маршрут нужно пересчитать, чтобы увидеть все прыжки.
+          
+          Windows x64: extract the ZIP to a new folder and run `BioAtlasED.exe`. / Распакуйте ZIP в новую папку и запустите `BioAtlasED.exe`.
+          EOF
+          gh release create v0.5.10 BioAtlasED-v0.5.10-Windows-x64.zip SHA256SUMS.txt --draft --target "$GITHUB_SHA" --title "BioAtlasED v0.5.10" --notes-file RELEASE.md
+          gh release download v0.5.10 -p BioAtlasED-v0.5.10-Windows-x64.zip -D verify
+          (cd verify && sha256sum -c ../SHA256SUMS.txt)
+          gh release edit v0.5.10 --draft=false --latest
