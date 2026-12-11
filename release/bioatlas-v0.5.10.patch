@@ -1,0 +1,296 @@
+--- a/app/bioatlas/__init__.py
++++ b/app/bioatlas/__init__.py
+@@ -1 +1 @@
+-__version__='0.5.9'
++__version__='0.5.10'
+--- a/app/bioatlas/travel.py
++++ b/app/bioatlas/travel.py
+@@ -56,6 +56,40 @@
+     if not steps:raise ValueError('Маршрут не содержит прыжков')
+     return steps
+ 
++def neutron_steps(result,source,destination,jump_range):
++    """Use actual Spansh jumps, not the aggregated neutron waypoints."""
++    rows=result.get('every_jump')
++    start=result.get('source_system',{}).get('name') or source
++    end=result.get('destination_system',{}).get('name') or destination
++    if (not isinstance(rows,list) or len(rows)<2 or
++            not all(isinstance(row,dict) and isinstance(row.get('system'),str)
++                    and row['system'].strip() for row in rows) or
++            rows[0]['system'].casefold()!=start.casefold() or
++            rows[-1]['system'].casefold()!=end.casefold() or
++            result.get('total_jumps',len(rows)-1)!=len(rows)-1):
++        raise ValueError('Spansh не вернул полный список прыжков. Попробуй пересчитать маршрут.')
++    steps=[]
++    for row in rows[1:]:
++        distance=number(row.get('distance_jumped'),0)
++        steps.append(dict(name=row['system'],distance=distance,
++                          boost=bool(row.get('neutron_star')),refuel=bool(row.get('must_refuel')),
++                          needsBoost=distance>jump_range+0.001,raw=row))
++    steps[-1]['segmentEnd']=True
++    return steps
++
++def is_legacy_neutron(plan):
++    return plan.get('kind')=='neutron' and not plan.get('detailedJumps')
++
++def grouped_neutron_steps(steps):
++    """Display groups only; navigation and CSV always keep individual jumps."""
++    groups=[];first=0;distance=0
++    for i,step in enumerate(steps):
++        distance+=step['distance']
++        if step.get('boost') or step.get('segmentEnd') or i==len(steps)-1:
++            groups.append((first,i,distance,step))
++            first=i+1;distance=0
++    return groups
++
+ def get_route(endpoint,params,cancel,emit):
+     if cancel.is_set():raise Cancelled()
+     job=request(endpoint,params)
+@@ -92,7 +126,6 @@
+         boost=number(settings['boost'],4,6)
+         if boost not in (4,6):raise ValueError('Выбери усиление ×4 или ×6')
+         jump_range=number(settings['range'],1,1000)
+-        efficiency=number(settings['efficiency'],1,100)
+         steps=[];current=source
+         # Preserve the unboosted jump range; Spansh applies the multiplier only to neutron jumps.
+         # Keep individual jobs for the existing intermediate waypoint behavior.
+@@ -100,13 +133,16 @@
+             if cancel.is_set():raise Cancelled()
+             emit('status',f'Spansh: участок {i+1} / {len(targets)}')
+             params={'from':current,'to':target,'range':jump_range,
+-                    'efficiency':efficiency,'supercharge_multiplier':int(boost)}
++                    'supercharge_multiplier':int(boost)}
+             result=get_route('route',params,cancel,emit)
+-            new_steps=normalize(result,current)
++            new_steps=neutron_steps(result,current,target,jump_range)
+             steps.extend(new_steps)
+             current=target
+     plan=dict(kind=kind,source=source,steps=steps,index=0,settings=dict(settings),createdAt=time.time(),carrierID=str(settings.get('carrierID','')).strip(),lastEvent=None)
+     if kind=='carrier':plan['calculation']=carrier_report(steps,settings)
++    else:
++        plan['detailedJumps']=True
++        plan['settings'].pop('efficiency',None)
+     return plan
+ 
+ def fuel(distance,services,cargo,stock,tank):
+@@ -210,13 +246,19 @@
+     target=next_stop(plan);i=plan.get('index',0);total=len(plan.get('steps',[]));carrier=plan['kind']=='carrier'
+     title='Флотоносец' if carrier else 'Нейтронный маршрут'
+     detail=[]
+-    if target and target.get('distance') is not None:detail.append(f"Участок {target['distance']:.1f} св. лет")
++    legacy=is_legacy_neutron(plan)
++    if target and target.get('distance') is not None:
++        label='Участок' if legacy or carrier else 'Следующий прыжок'
++        detail.append(f"{label}: {target['distance']:.1f} св. лет")
++        if not carrier and not legacy and target.get('needsBoost'):
++            detail.append('Перед прыжком нужен нейтронный буст.')
++
+     if carrier and target:
+         rows=plan.get('calculation',{}).get('planned',{}).get('rows',[])
+         if i<len(rows):detail.append(f"Тритий (расчёт): {rows[i]['fuel']} т / остаток {rows[i]['remaining']:.0f} т")
+     if carrier and target and i==0 and plan.get('calculation',{}).get('additional'):detail.append('Дозагрузить перед стартом: '+str(plan['calculation']['additional'])+' т')
+-    detail.append(f'Осталось прыжков: {max(0,total-i)}')
++    detail.append(f'Осталось {"участков" if legacy else "прыжков"}: {max(0,total-i)}')
+     if target and plan.get('pendingIndex')==i and plan.get('pendingTarget')==target['name']:
+         detail.append('Ожидание прибытия. F11: повторить копирование.')
+-    if not carrier:detail.append('Промежуточные прыжки — по игровой карте')
++    if legacy:detail.append('Старый маршрут. Пересчитай, чтобы видеть каждый прыжок.')
+     return dict(title=title,target=target['name'] if target else 'Маршрут завершён',badge=f'{min(i+1,total):02} / {total:02}',detail='\n'.join(detail))
+--- a/app/full_controller.py
++++ b/app/full_controller.py
+@@ -28,7 +28,7 @@
+ from bioatlas.carrier_context import CarrierMenu,carrier_overview
+ 
+ from bioatlas import __version__ as VERSION
+-DEFAULT_PREP=dict(source='',destination='',via='',services='0',cargo='0',stock='0',tank='1000',reserve='100',price='0',minutes='20',carrierID='',range='90',efficiency='60',boost='4')
++DEFAULT_PREP=dict(source='',destination='',via='',services='0',cargo='0',stock='0',tank='1000',reserve='100',price='0',minutes='20',carrierID='',range='90',boost='4')
+ 
+ class FullBridge(QObject):
+     changed=Signal()
+@@ -65,8 +65,9 @@
+         self.radius=self.store.get('heatDownloadRadius',1000);self.exp_radius=int(settings.get('radius',250));self.jump=str(self.store.get('jump',settings.get('jump','90')));self.limit=int(settings.get('limit',25));self.extra=self.store.get('extraBio','Только цели');self.extra=self.extra if self.extra in EXTRA_CHOICES else 'Только цели'
+         self.bounds=[float(settings.get(k,v)) for k,v in zip(('dmin','dmax','ymin','ymax'),(0,100000,-6000,6000))];self._bins={};self._chart={};self._summary={};self._hud={};self._progress=dict(text='',percent=-1,elapsed='00:00',busy=False);self.started=0;self.busy_channel='';self.load_origin=None;self.load_radius=None;self._cache_status='';self._atlas_tiles_ready=0
+         self.planets=Rows();self.stops=Rows();self.inventory_rows=Rows();self.travel_rows=Rows();self.inventory_data={};self.inv_tab='ready'
+-        self.travel_plans=self.store.get('travelRoutes',{});self.travel_active=self.store.get('travelActive','expedition');self.prep_kind='carrier';self.prep_owner=self.store.get('prepOwner','')
++        self.travel_plans=self.store.get('travelRoutes',{});self.travel_active=self.store.get('travelActive','expedition');self.prep_kind='carrier';self.neutron_grouped=False;self.prep_owner=self.store.get('prepOwner','')
+         self.prep_settings={k:dict(DEFAULT_PREP,**self.store.get('prepSettings:'+k,{})) for k in ('carrier','neutron')};self.prep_auto={k:{f:self.store.get('prepAuto:'+k,{}).get(f,True) for f in fields} for k,fields in AUTO_FIELDS.items()}
++        for settings in self.prep_settings.values():settings.pop('efficiency',None)
+         self.hud_enabled=bool(self.store.get('overlayEnabled',False));self.hud_scale=int(self.store.get('overlayScale',100));self.hud_alpha=int(self.store.get('overlayAlpha',93));self.hud_mode=self.store.get('overlayMode','Авто');self.hotkey_bindings=restored(self.store.get('overlayHotkeys'),self.store.get('overlayNextKey','F11'));self.hud_next=self.hotkey_bindings['next'];self.sound=bool(self.store.get('readySound',False));self._was_ready=False;self.hud_collapsed=bool(self.store.get('overlayCollapsed',False));self.hud_locked=True;self.hud_manual_hidden=False;self.copy_notice='';self.copy_timer=QTimer(self);self.copy_timer.setSingleShot(True);self.copy_timer.setInterval(5000);self.copy_timer.timeout.connect(self.clear_copy_notice);self._game=False;self._keys={};self._hud_window=None;self._control_window=None;self._foreground_cache=(0,'');self.carrier_menu=CarrierMenu();self.facts=SpaceFacts(self.store)
+         self.delivery='';self._inventory_owner=None;self._last_system=None;self.serviceMessage.connect(self.on_event)
+         self.live=LiveService(self.store,lambda k,v:self.serviceMessage.emit(k,v)) if start_live else None
+@@ -115,7 +116,7 @@
+     def version(self):return VERSION
+     @Property('QVariantMap',notify=changed)
+     def ui(self):
+-        return dict(fullRadius=full_radius(self.origin),copyNotice=self.copy_notice,areaDistance=self.area_distance(),routeDistance=self.route.get('total'),entryDistance=self.route.get('entryDistance',0),hasRoute=bool(self.route.get('systems')),cellCandidates=self._bins.get((math.floor(self.center['x']/self.grid),math.floor(self.center['z']/self.grid)),0),minPlanets=self.min_planets,mask=self.mask,grid=self.grid,palette=self.palette,origin=self.origin_name,radius=str(self.radius),expRadius=self.exp_radius,jump=self.jump,limit=self.limit,extra=self.extra,center=self.center,summary=self._summary,progress=self._progress,cacheStatus=self._cache_status,atlasDataReady=self._atlas_tiles_ready>0 or bool(self._bins),candidateCount=sum(self._bins.values()),inventory=self.inventory_data,invTab=self.inv_tab,travelActive=self.travel_active,prepKind=self.prep_kind,prep=self.prep_settings[self.prep_kind],autoFields=self.prep_auto[self.prep_kind],travel=self.travel_plans.get(self.prep_kind,{}),hudEnabled=self.hud_enabled,hudScale=self.hud_scale,hudAlpha=self.hud_alpha,hudMode=self.hud_mode,nextKey=self.hud_next,hotkeys=dict(self.hotkey_bindings),readySound=self.sound,eddn=bool(self.live.enabled) if self.live else bool(self.store.get('eddnEnabled',True)),delivery=self.delivery,bounds=self.bounds,skipped=len(self.skipped))
++        return dict(fullRadius=full_radius(self.origin),copyNotice=self.copy_notice,areaDistance=self.area_distance(),routeDistance=self.route.get('total'),entryDistance=self.route.get('entryDistance',0),hasRoute=bool(self.route.get('systems')),cellCandidates=self._bins.get((math.floor(self.center['x']/self.grid),math.floor(self.center['z']/self.grid)),0),minPlanets=self.min_planets,mask=self.mask,grid=self.grid,palette=self.palette,origin=self.origin_name,radius=str(self.radius),expRadius=self.exp_radius,jump=self.jump,limit=self.limit,extra=self.extra,center=self.center,summary=self._summary,progress=self._progress,cacheStatus=self._cache_status,atlasDataReady=self._atlas_tiles_ready>0 or bool(self._bins),candidateCount=sum(self._bins.values()),inventory=self.inventory_data,invTab=self.inv_tab,travelActive=self.travel_active,prepKind=self.prep_kind,neutronGrouped=self.neutron_grouped,prep=self.prep_settings[self.prep_kind],autoFields=self.prep_auto[self.prep_kind],travel=self.travel_plans.get(self.prep_kind,{}),hudEnabled=self.hud_enabled,hudScale=self.hud_scale,hudAlpha=self.hud_alpha,hudMode=self.hud_mode,nextKey=self.hud_next,hotkeys=dict(self.hotkey_bindings),readySound=self.sound,eddn=bool(self.live.enabled) if self.live else bool(self.store.get('eddnEnabled',True)),delivery=self.delivery,bounds=self.bounds,skipped=len(self.skipped))
+     @Property('QVariantList',notify=changed)
+     def species(self):
+         rows=[];previous=None
+@@ -374,7 +375,7 @@
+                 elif channel=='region':self.raw=value['systems'];self._progress['text']=tr(value.get('source','Spansh'))+' / '+value.get('fetchedAt','');self.rebuild()
+                 elif channel=='route':self.route=value;self.selected=next(iter(value.get('systems',[])),None);self.pending=(self.selected or {}).get('name');self.copy_notice='';self.save_route();self.travel_active='expedition';self.store.put('travelActive',self.travel_active);self.rebuild();self.refresh_hud()
+                 elif channel=='heat':self.recompute_heat();self._progress['text']=self.ru('Карта загружена','Map loaded')+' / '+str(value.get('newest',''))
+-                elif channel=='travel':self.travel_plans[value['kind']]=value;self.save_travel();self.refresh_travel()
++                elif channel=='travel':self.travel_plans[value['kind']]=value;self.save_travel();self.refresh_travel();self.refresh_hud()
+                 elif channel=='inventory':self.refresh_inventory()
+                 elif channel=='verify':
+                     from bioatlas.delivery import check_text
+@@ -451,10 +452,26 @@
+     @Slot()
+     def plotTravel(self):
+         kind=self.prep_kind;settings=dict(self.prep_settings[kind]);self.start('travel',lambda cancel,emit:travel.plot(kind,settings,cancel,emit))
++    @Slot(bool)
++    def groupNeutron(self,enabled):
++        self.neutron_grouped=enabled
++        self.refresh_travel()
++    def travel_payload(self,plan,group=False):
++        rows=plan.get('calculation',{}).get('planned',{}).get('rows',[])
++        steps=plan.get('steps',[])
++        current=plan.get('index',0)
++        if group and plan.get('detailedJumps'):
++            return [dict(index=n+1,targetIndex=end,name=s['name'],distance=distance,
++                         jumpCount=end-start+1,boost=s.get('boost'),current=start<=current<=end)
++                    for n,(start,end,distance,s) in enumerate(travel.grouped_neutron_steps(steps))]
++        return [dict(index=i+1,targetIndex=i,name=s['name'],distance=s.get('distance'),
++                     fuel=rows[i].get('fuel') if i<len(rows) else None,
++                     remaining=rows[i].get('remaining') if i<len(rows) else None,
++                     boost=s.get('boost'),needsBoost=s.get('needsBoost'),refuel=s.get('refuel'),
++                     current=i==current) for i,s in enumerate(steps)]
+     def refresh_travel(self):
+         plan=self.travel_plans.get(self.prep_kind,{})
+-        rows=plan.get('calculation',{}).get('planned',{}).get('rows',[])
+-        self.travel_rows.replace([dict(index=i+1,name=s['name'],distance=s.get('distance'),fuel=rows[i].get('fuel') if i<len(rows) else None,remaining=rows[i].get('remaining') if i<len(rows) else None,boost=s.get('boost'),refuel=s.get('refuel'),current=i==plan.get('index',0)) for i,s in enumerate(plan.get('steps',[]))]);self.changed.emit()
++        self.travel_rows.replace(self.travel_payload(plan,self.neutron_grouped));self.changed.emit()
+     @Slot(str)
+     def activateTravel(self,kind):
+         if kind in ('carrier','neutron'):
+@@ -471,7 +488,7 @@
+             for event in self.journal.travel_events:
+                 if travel.advance(plan,event):self.save_travel();self.refresh_travel()
+     @Slot()
+-    def exportTravel(self):self.export_rows(self.travel_rows.rows,'BioAtlas-route.csv')
++    def exportTravel(self):self.export_rows(self.travel_payload(self.travel_plans.get(self.prep_kind,{})),'BioAtlas-route.csv')
+     def advance_travel_step(self,kind):
+         plan=self.travel_plans.get(kind)
+         if not plan or not plan.get('steps'):
+--- a/app/qml/Preparation.qml
++++ b/app/qml/Preparation.qml
+@@ -14,6 +14,8 @@
+     readonly property var plan: u.travel || ({})
+     readonly property var steps: plan.steps || []
+     readonly property var calc: plan.calculation || ({})
++    readonly property bool legacy: !carrier && hasRoute && !plan.detailedJumps
++    readonly property bool grouped: !carrier && !!plan.detailedJumps && !!u.neutronGrouped
+     readonly property bool hasRoute: steps.length > 0
+     readonly property int nextIndex: Number(plan.index || 0)
+     readonly property string nextName: nextIndex >= 0 && nextIndex < steps.length ? steps[nextIndex].name : ""
+@@ -37,9 +39,14 @@
+     }
+     function routeStale() {
+         if (!hasRoute || !plan.settings) return false
+-        for (var key in plan.settings)
++        for (var key in plan.settings) {
++            if (key === "efficiency") continue
++            if (key === "source" && !carrier && u.autoFields && u.autoFields.source &&
++                nextIndex > 0 && String(u.prep.source || "").toLowerCase() ===
++                                 String(steps[Math.min(nextIndex, steps.length)-1].name).toLowerCase()) continue
+             if (String(plan.settings[key] === null || plan.settings[key] === undefined ? "" : plan.settings[key]) !==
+                 String(u.prep[key] === null || u.prep[key] === undefined ? "" : u.prep[key])) return true
++        }
+         return false
+     }
+     function calculate() {
+@@ -141,7 +148,6 @@
+                                     {key:"carrierID", ru:"ID флотоносца", en:"Carrier ID"}
+                                 ] : [
+                                     {key:"range", ru:"Обычный прыжок, св. лет", en:"Normal jump, ly"},
+-                                    {key:"efficiency", ru:"Эффективность, %", en:"Efficiency, %"},
+                                     {key:"boost", ru:"Усиление, ×", en:"Boost, ×"}
+                                 ]
+                                 PrepField {
+@@ -159,7 +165,7 @@
+                         }
+                         Caption {
+                             visible: page.parametersOpen
+-                            text: page.carrier ? page.t("Груз и тритий в трюме вводятся вручную. Данные из игры отмечены «Авто».", "Cargo and stored tritium are entered manually. Live game fields are marked Auto.") : page.t("Укажи дальность обычного прыжка. Промежуточные прыжки сверяй с игровой картой.", "Use normal jump range. Check intermediate jumps against the in-game map.")
++                            text: page.carrier ? page.t("Груз и тритий в трюме вводятся вручную. Данные из игры отмечены «Авто».", "Cargo and stored tritium are entered manually. Live game fields are marked Auto.") : page.t("Укажи дальность обычного прыжка с текущей загрузкой.", "Use your normal jump range at the current load.")
+                             uiScale: page.s
+                             font.pixelSize: 11*page.s
+                             Layout.fillWidth: true
+@@ -233,9 +239,9 @@
+                     columns: resultsPanel.width/page.s >= 720 ? 4 : 2
+                     rowSpacing: 8*page.s
+                     columnSpacing: 8*page.s
+-                    PrepMetric { Layout.fillWidth: true; uiScale: page.s; heading: page.t("Прыжков", "Jumps"); value: String(page.steps.length) }
++                    PrepMetric { Layout.fillWidth: true; uiScale: page.s; heading: page.legacy ? page.t("Участков", "Legs") : page.t("Прыжков", "Jumps"); value: String(page.steps.length) }
+                     PrepMetric { Layout.fillWidth: true; uiScale: page.s; heading: page.carrier ? page.t("Расход трития", "Tritium spent") : page.t("Нейтронных точек", "Neutron stops"); value: page.carrier ? page.fmt(page.noFuelSolution ? null : (page.calc.planned ? page.calc.planned.spent : null)) : String(page.boosted); unit: page.carrier ? page.t("т", "t") : "" }
+-                    PrepMetric { Layout.fillWidth: true; uiScale: page.s; heading: page.carrier ? page.t("Дозагрузить", "Add tritium") : page.t("Осталось прыжков", "Jumps left"); value: page.carrier ? page.fmt(page.calc.additional) : String(Math.max(0,page.steps.length-page.nextIndex)); unit: page.carrier ? page.t("т", "t") : ""; emphasized: page.carrier && page.calc.additional === 0 }
++                    PrepMetric { Layout.fillWidth: true; uiScale: page.s; heading: page.carrier ? page.t("Дозагрузить", "Add tritium") : (page.legacy ? page.t("Осталось участков", "Legs left") : page.t("Осталось прыжков", "Jumps left")); value: page.carrier ? page.fmt(page.calc.additional) : String(Math.max(0,page.steps.length-page.nextIndex)); unit: page.carrier ? page.t("т", "t") : ""; emphasized: page.carrier && page.calc.additional === 0 }
+                     PrepMetric { Layout.fillWidth: true; uiScale: page.s; heading: page.carrier ? page.t("Время в пути", "Travel time") : page.t("Длина маршрута", "Total distance"); value: page.carrier ? page.fmt(page.calc.minutes) : page.fmt(page.distanceTotal,1); unit: page.carrier ? page.t("мин", "min") : page.t("св. л.", "ly") }
+                 }
+                 Rectangle {
+@@ -243,21 +249,22 @@
+                     Layout.fillWidth: true
+                     implicitHeight: statusRow.implicitHeight+16*page.s
+                     radius: 5*page.s
+-                    color: page.stale || page.noFuelSolution ? "#2d2720" : "#182a29"
+-                    border.color: page.stale || page.noFuelSolution ? "#866642" : "#36544d"
++                    color: page.stale || page.noFuelSolution || page.legacy ? "#2d2720" : "#182a29"
++                    border.color: page.stale || page.noFuelSolution || page.legacy ? "#866642" : "#36544d"
+                     RowLayout {
+                         id: statusRow
+                         anchors {left: parent.left; right: parent.right; top: parent.top; margins: 8*page.s}
+                         spacing: 8*page.s
+-                        Text { text: page.stale || page.noFuelSolution ? "!" : "✓"; color: page.stale || page.noFuelSolution ? "#f3c17c" : "#9fe1b6"; font.pixelSize: 16*page.s; font.bold: true }
++                        Text { text: page.stale || page.noFuelSolution || page.legacy ? "!" : "✓"; color: page.stale || page.noFuelSolution || page.legacy ? "#f3c17c" : "#9fe1b6"; font.pixelSize: 16*page.s; font.bold: true }
+                         Caption {
+                             Layout.fillWidth: true
+-                            text: page.stale ? (page.u.travelActive === page.u.prepKind ? page.t("Параметры отличаются от расчётных. Активный маршрут сохранён; для новой оценки пересчитай его.", "Values differ from the calculation. The active route is intact; recalculate for a new estimate.") : page.t("Параметры изменены. Таблица показывает прежний маршрут. Пересчитай его перед включением в HUD.", "Settings changed. The table shows the previous route. Recalculate before activating HUD."))
++                            text: page.legacy ? page.t("Сохранён старый маршрут по участкам. Пересчитай, чтобы увидеть каждый прыжок.", "This saved route only has legs. Recalculate to see each jump.")
++                                 : page.stale ? (page.u.travelActive === page.u.prepKind ? page.t("Параметры отличаются от расчётных. Активный маршрут сохранён; для новой оценки пересчитай его.", "Values differ from the calculation. The active route is intact; recalculate for a new estimate.") : page.t("Параметры изменены. Таблица показывает прежний маршрут. Пересчитай его перед включением в HUD.", "Settings changed. The table shows the previous route. Recalculate before activating HUD."))
+                                  : (page.carrier ?
+                                     (page.calc.additional === null ? page.t("Топлива не хватит даже при полной загрузке.", "Insufficient fuel even at full capacity.") :
+                                     (page.calc.returnAdditional === null ? page.t("Для обратного пути потребуются дозаправки по дороге.", "Return trip requires refueling en route.") : page.t("Туда-обратно: дозагрузить ", "Round trip: add ")+page.fmt(page.calc.returnAdditional)+page.t(" т", " t"))+page.t(" | Оценка топлива: ", " | Fuel cost estimate: ")+page.fmt((page.calc.cost || 0)/1000000,2)+page.t(" млн кр", " M cr"))
+-                                    : page.t("Промежуточные прыжки и заправки уточняй в игре.", "Check intermediate jumps and refueling in game."))
+-                            color: page.stale || page.noFuelSolution ? "#f3c17c" : "#bbd6cf"
++                                    : page.t("Каждый прыжок по расчёту Spansh. Топливо и дальность сверяй в игре.", "Individual jumps from Spansh. Verify fuel and range in game."))
++                            color: page.stale || page.noFuelSolution || page.legacy ? "#f3c17c" : "#bbd6cf"
+                             font.pixelSize: 12*page.s
+                         }
+                     }
+@@ -268,6 +275,13 @@
+                     spacing: 8*page.s
+                     Text { text: page.awaitingArrival ? page.t("ОЖИДАЕМ ПРЫЖКА", "AWAITING JUMP") : page.t("ТЕКУЩАЯ ЦЕЛЬ", "CURRENT TARGET"); color: page.awaitingArrival ? "#f3c17c" : "#8e9da9"; font.pixelSize: 10.5*page.s; font.bold: true }
+                     Text { text: page.nextName || page.t("Маршрут завершён", "Route complete"); color: "#9fe1b6"; font.pixelSize: 13*page.s; font.weight: Font.DemiBold; Layout.fillWidth: true; elide: Text.ElideRight }
++                    DarkButton {
++                        objectName: "neutronGroupToggle"
++                        visible: !page.carrier && !!page.plan.detailedJumps
++                        text: page.grouped ? page.t("Все прыжки", "All jumps") : page.t("Свернуть участки", "Group legs")
++                        uiScale: page.s
++                        onClicked: bridge.groupNeutron(!page.grouped)
++                    }
+                     DarkButton { text: page.t("Копировать цель", "Copy target"); selected: true; uiScale: page.s; enabled: !!page.nextName; onClicked: bridge.nextTravel() }
+                 }
+                 Item {
+@@ -283,9 +297,9 @@
+                         columns: [
+                             {key:"index",title:"№",width:42},
+                             {key:"name",title:page.t("Система", "System")},
+-                            {key:"distance",title:page.t("Участок, св. лет", "Leg, ly"),width:135,numeric:true,format:"distance"},
++                            {key:"distance",title:(page.carrier || page.legacy || page.grouped) ? page.t("Участок, св. лет", "Leg, ly") : page.t("Прыжок, св. лет", "Jump, ly"),width:135,numeric:true,format:"distance"},
+                             {key:page.carrier?"fuel":"boost",format:page.carrier?"":"bool",title:page.carrier?page.t("Тритий, т", "Tritium, t"):page.t("Нейтронная", "Neutron"),width:120,numeric:true},
+-                            {key:page.carrier?"remaining":"refuel",format:page.carrier?"":"bool",title:page.carrier?page.t("Остаток, т", "Remaining, t"):page.t("Заправка", "Refuel"),width:110,numeric:true}
++                            {key:page.carrier?"remaining":page.grouped?"jumpCount":page.legacy?"refuel":"needsBoost",format:page.carrier || page.grouped?"":"bool",title:page.carrier?page.t("Остаток, т", "Remaining, t"):page.grouped?page.t("Прыжков", "Jumps"):page.legacy?page.t("Заправка", "Refuel"):page.t("Нужен буст", "Needs boost"),width:110,numeric:true}
+                         ]
+                         onCopied: row => bridge.copyText(row.name)
+                     }
+@@ -310,7 +324,7 @@
+                     spacing: 7*page.s
+                     Text { text: stops.selectedRow.name ? page.t("Выбрана: ", "Selected: ")+stops.selectedRow.name : page.t("Выбери строку маршрута", "Select a route row"); color: "#9eacb7"; font.pixelSize: 12*page.s; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                     DarkButton { text: page.t("Копировать", "Copy"); uiScale: page.s; enabled: !!stops.selectedRow.name; onClicked: bridge.copyText(stops.selectedRow.name) }
+-                    DarkButton { text: page.t("Выбрать вручную", "Choose manually"); uiScale: page.s; enabled: !!stops.selectedRow.index; onClicked: bridge.manualTravel(stops.selectedRow.index-1) }
++                    DarkButton { text: page.t("Выбрать вручную", "Choose manually"); uiScale: page.s; enabled: !!stops.selectedRow.index; onClicked: bridge.manualTravel(stops.selectedRow.targetIndex) }
+                 }
+             }
+         }
